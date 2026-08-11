@@ -45,17 +45,86 @@ const startStripeCheckout = async ({ itemKey, email, trialDays, metadata = {} })
   window.location.href = data.url;
 };
 
-const sendMealPlanEmail = async ({ name = "", email, goal, diet, meals }) => {
+const sendMealPlanEmail = async ({ name = "", email, goal, diet, meals, source = "Website" }) => {
   const response = await fetch("/api/send-meal-plan", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, email, goal, diet, meals }),
+    body: JSON.stringify({ name, email, goal, diet, meals, source }),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw new Error(data.error || "Meal plan email could not be sent");
   }
   return data;
+};
+
+const fetchMealPlanStatus = async () => {
+  try {
+    const response = await fetch("/api/meal-plan-status");
+    if (!response.ok) return { emailConfigured: false, unavailable: true };
+    return await response.json();
+  } catch {
+    return { emailConfigured: false, unavailable: true };
+  }
+};
+
+// Same endpoint, with the admin key appended when Rod wants the delivery log.
+const requestMealPlanStatus = async (key = "") => {
+  try {
+    const response = await fetch(`/api/meal-plan-status${key ? `?key=${encodeURIComponent(key)}` : ""}`);
+    if (!response.ok) return { emailConfigured: false, unavailable: true };
+    return await response.json();
+  } catch {
+    return { emailConfigured: false, unavailable: true };
+  }
+};
+
+const PLAN_SHOPPING_LIST = [
+  "Lean protein for every meal (chicken, turkey, fish, eggs, or plant protein)",
+  "Approved carbs: rice, oats, potatoes, or sweet potatoes",
+  "Vegetables for lunch and dinner",
+  "Healthy fats: avocado, olive oil, nuts, or nut butter",
+  "Protein powder for shakes",
+  "Water and zero-calorie electrolytes",
+];
+
+const PLAN_PREP_NOTES = [
+  "Cook proteins and carbs in bulk twice per week.",
+  "Portion every meal before the day starts.",
+  "Keep protein consistent and adjust carbs based on energy and training.",
+  "Repeat this day for all 7 days, swapping proteins so you do not burn out.",
+];
+
+// The plan is generated in the browser, so a visitor can always keep a copy even when
+// email delivery is unavailable.
+const buildPlanText = ({ name = "", goal = "", diet = "", meals = [] }) => {
+  const heading = name ? `${name}'s 7-Day Meal Plan` : "Your 7-Day Meal Plan";
+  const mealLines = meals.map((meal) => `${meal.meal}: ${meal.food}  (${meal.macros})`).join("\n");
+
+  return `BODIES BY ROD — ${heading.toUpperCase()}
+Goal: ${goal} | Style: ${diet}
+
+DAILY MEALS
+${mealLines}
+
+SHOPPING LIST
+${PLAN_SHOPPING_LIST.map((item) => `- ${item}`).join("\n")}
+
+PREP NOTES
+${PLAN_PREP_NOTES.map((item) => `- ${item}`).join("\n")}
+
+Questions? Book the $75 strategy consult and Rod will map your next move.`;
+};
+
+const downloadTextFile = (filename, text) => {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 };
 
 const CSS = `
@@ -91,6 +160,96 @@ input,textarea,select{-webkit-appearance:none;}
 .ncta{background:var(--red);border:none;padding:7px 14px;color:#fff;font-family:'Oswald',sans-serif;font-size:10px;font-weight:700;letter-spacing:2px;text-transform:uppercase;cursor:pointer;border-radius:2px;flex-shrink:0;position:relative;}
 .ncta:hover{background:var(--red2);}
 .nbadge{position:absolute;top:-5px;right:-5px;background:var(--gold);color:#000;font-size:8px;width:16px;height:16px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-family:'Oswald',sans-serif;font-weight:700;}
+
+/* GROUPED NAV MENU */
+.nav-groups{display:flex;align-items:center;gap:2px;flex:1;margin:0 10px;justify-content:center;}
+.nav-right{display:flex;align-items:center;gap:8px;flex-shrink:0;}
+.ngb{background:none;border:none;padding:7px 11px;color:var(--mut);font-family:'Oswald',sans-serif;font-size:10px;letter-spacing:2px;text-transform:uppercase;cursor:pointer;white-space:nowrap;border-radius:2px;display:flex;align-items:center;gap:5px;transition:all 0.18s;}
+.ngb:hover{color:var(--w);background:rgba(240,235,227,0.05);}
+.ngb.on{color:var(--w);}
+.ngb.open{color:var(--red);background:rgba(232,25,44,0.08);}
+.ngb-caret{font-size:8px;opacity:0.7;}
+.nav-burger{display:none;align-items:center;gap:6px;background:transparent;border:1px solid rgba(240,235,227,0.15);border-radius:2px;padding:7px 11px;color:var(--w);font-family:'Oswald',sans-serif;font-size:11px;letter-spacing:2px;text-transform:uppercase;cursor:pointer;}
+.nav-burger:hover{border-color:var(--red);color:var(--red);}
+.nav-backdrop{position:fixed;inset:0;z-index:290;background:rgba(0,0,0,0.55);}
+.nav-drop{position:fixed;top:52px;left:0;right:0;z-index:299;background:rgba(11,11,11,0.99);border-bottom:1px solid var(--bdr);box-shadow:0 18px 40px rgba(0,0,0,0.55);animation:up 0.18s ease forwards;}
+.nav-drop-inner{max-width:1000px;margin:0 auto;padding:18px 20px 22px;}
+.nav-drop-head{display:flex;align-items:center;gap:11px;margin-bottom:14px;}
+.nav-drop-icon{font-size:22px;}
+.nav-drop-title{font-family:'Oswald',sans-serif;font-size:13px;letter-spacing:3px;text-transform:uppercase;color:var(--w);}
+.nav-drop-blurb{font-size:11px;color:var(--mut);margin-top:2px;}
+.nav-drop-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;}
+.nav-drop-item,.nav-drawer-item{display:flex;flex-direction:column;gap:3px;text-align:left;background:var(--g1);border:1px solid var(--bdr);border-radius:3px;padding:11px 12px;cursor:pointer;transition:all 0.18s;}
+.nav-drop-item:hover,.nav-drawer-item:hover{border-color:rgba(232,25,44,0.5);background:var(--g2);}
+.nav-drop-item.on,.nav-drawer-item.on{border-color:var(--red);background:rgba(232,25,44,0.07);}
+.nav-drop-item strong,.nav-drawer-item strong{font-family:'Oswald',sans-serif;font-size:11px;letter-spacing:1.5px;text-transform:uppercase;color:var(--w);font-weight:600;}
+.nav-drop-item span,.nav-drawer-item span{font-size:11px;color:var(--mut);line-height:1.5;font-weight:300;}
+.nav-drawer{position:fixed;top:52px;left:0;right:0;bottom:0;z-index:320;background:var(--black);overflow-y:auto;animation:up 0.2s ease forwards;}
+.nav-drawer-head{position:sticky;top:0;display:flex;align-items:center;justify-content:space-between;padding:13px 18px;background:var(--black);border-bottom:1px solid var(--bdr);}
+.nav-drawer-title{font-family:'Oswald',sans-serif;font-size:11px;letter-spacing:3px;text-transform:uppercase;color:var(--w);}
+.nav-drawer-close{background:none;border:none;color:var(--mut);font-size:17px;cursor:pointer;}
+.nav-drawer-body{padding:14px 18px 60px;}
+.nav-drawer-group{margin-bottom:20px;}
+.nav-drawer-glabel{font-family:'Oswald',sans-serif;font-size:10px;letter-spacing:3px;text-transform:uppercase;color:var(--gold);margin-bottom:8px;}
+.nav-drawer-item{margin-bottom:7px;}
+@media(max-width:1080px){
+  .nav-groups{display:none;}
+  .nav-burger{display:flex;}
+  .nav-right{margin-left:auto;}
+}
+
+/* EXPLORE PAGE */
+.explore-fast{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-bottom:28px;}
+.explore-fast-btn{display:flex;flex-direction:column;gap:4px;text-align:left;padding:15px 16px;border-radius:3px;border:1px solid rgba(240,235,227,0.12);background:var(--g1);cursor:pointer;transition:all 0.18s;}
+.explore-fast-btn:hover{border-color:var(--red);transform:translateY(-2px);}
+.explore-fast-btn.gold{border-color:rgba(212,168,67,0.45);background:rgba(212,168,67,0.07);}
+.explore-fast-btn strong{font-family:'Oswald',sans-serif;font-size:12px;letter-spacing:1.5px;text-transform:uppercase;color:var(--w);}
+.explore-fast-btn span{font-size:11px;color:var(--mut);font-weight:300;}
+.explore-group{margin-bottom:26px;}
+.explore-group-head{display:flex;align-items:center;gap:11px;padding-bottom:10px;margin-bottom:12px;border-bottom:1px solid var(--bdr);}
+.explore-group-icon{font-size:20px;}
+.explore-group-title{font-family:'Oswald',sans-serif;font-size:12px;letter-spacing:3px;text-transform:uppercase;color:var(--gold);}
+.explore-group-blurb{font-size:11px;color:var(--mut);margin-top:2px;font-weight:300;}
+.explore-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:10px;}
+.explore-card{display:flex;flex-direction:column;gap:5px;text-align:left;background:var(--g1);border:1px solid var(--bdr);border-radius:3px;padding:14px;cursor:pointer;transition:all 0.18s;}
+.explore-card:hover{border-color:var(--red);background:var(--g2);}
+.explore-card strong{font-family:'Oswald',sans-serif;font-size:11px;letter-spacing:1.5px;text-transform:uppercase;color:var(--w);}
+.explore-card span{font-size:11px;color:var(--mut);line-height:1.55;font-weight:300;}
+.explore-card em{font-family:'Oswald',sans-serif;font-size:9px;letter-spacing:2px;text-transform:uppercase;color:var(--red);font-style:normal;margin-top:3px;}
+
+/* MEAL PLAN OUTPUT */
+.plan-out{margin-top:6px;}
+.plan-status{display:flex;gap:11px;align-items:flex-start;border-radius:3px;padding:13px 15px;margin-bottom:16px;}
+.plan-status.ok{background:rgba(34,197,94,0.07);border:1px solid rgba(34,197,94,0.25);}
+.plan-status.warn{background:rgba(212,168,67,0.07);border:1px solid rgba(212,168,67,0.28);}
+.plan-status-icon{font-size:15px;}
+.plan-status-title{font-family:'Oswald',sans-serif;font-size:12px;letter-spacing:1.5px;text-transform:uppercase;color:var(--w);margin-bottom:3px;}
+.plan-status-sub{font-size:11.5px;color:var(--mut);line-height:1.65;font-weight:300;}
+.plan-tbl{width:100%;border-collapse:collapse;}
+.plan-tbl td{padding:11px 14px;border-bottom:1px solid var(--bdr);font-size:12.5px;vertical-align:top;}
+.plan-tbl tr:last-child td{border-bottom:none;}
+.plan-meal{font-family:'Oswald',sans-serif;font-size:10px;letter-spacing:2px;text-transform:uppercase;color:var(--w);white-space:nowrap;}
+.plan-food{color:var(--mut);font-weight:300;line-height:1.5;}
+.plan-macros{color:var(--gold);font-family:'Oswald',sans-serif;font-size:11px;white-space:nowrap;text-align:right;}
+.g2-plan{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-bottom:16px;}
+.plan-list{margin:0;padding-left:17px;}
+.plan-list li{font-size:11.5px;color:var(--mut);line-height:1.75;font-weight:300;}
+.plan-actions{display:flex;flex-wrap:wrap;gap:9px;}
+.plan-next{margin-top:18px;padding-top:16px;border-top:1px solid var(--bdr);}
+.plan-next-title{font-family:'Oswald',sans-serif;font-size:10px;letter-spacing:3px;text-transform:uppercase;color:var(--mut);margin-bottom:9px;}
+@media(max-width:600px){
+  .plan-tbl td{display:block;padding:7px 13px;border-bottom:none;}
+  .plan-tbl tr{display:block;border-bottom:1px solid var(--bdr);padding:6px 0;}
+  .plan-macros{text-align:left;}
+}
+@media print{
+  .nav,.ticker-wrap,.nav-drop,.nav-drawer,.nav-backdrop,.ai-help,.toast,.no-print,.mwrap{display:none !important;}
+  body,.page{background:#fff !important;color:#000 !important;padding-top:0 !important;}
+  .card,.plan-status{background:#fff !important;border:1px solid #bbb !important;}
+  .plan-food,.plan-list li,.plan-status-sub{color:#333 !important;}
+  .plan-meal,.plan-status-title,.card-title{color:#000 !important;}
+  .plan-macros{color:#8a6d1f !important;}
+}
 
 /* TICKER */
 .ticker-wrap{position:fixed;top:52px;left:0;right:0;z-index:200;overflow:hidden;background:rgba(34,197,94,0.06);border-bottom:1px solid rgba(34,197,94,0.12);padding:7px 0;}
@@ -612,6 +771,50 @@ const askAI=async({messages,system,maxTokens=500})=>{
 
 const AI_OFFLINE_MSG="The AI is having trouble connecting right now. Refresh and try again; if this keeps happening, Netlify AI Gateway needs to be enabled for the deployed site.";
 
+// ─── NAVIGATION MAP ───────────────────────────────────────────────────────────
+// Every page grouped by what a visitor is actually trying to do, so the menu and the
+// Explore page stay in sync from one list.
+const NAV_GROUPS=[
+  {id:"start",label:"Start Here",icon:"🚀",blurb:"New to Bodies by Rod? Begin with one of these.",items:[
+    {id:"home",label:"Home",desc:"The big picture, free plan, and Rod's story."},
+    {id:"explore",label:"All Options",desc:"Every program, tool, and price on one page."},
+    {id:"qualify",label:"Find My Fit",desc:"Answer a few questions and get a recommendation."},
+    {id:"consult",label:"$75 Strategy Consult",desc:"Book a call. The fee is credited when you join a package."},
+    {id:"script",label:"Lead Script Builder",desc:"For trainers: build the script that brings clients in."},
+  ]},
+  {id:"programs",label:"Coaching & Pricing",icon:"💪",blurb:"Every way to work with Rod, with the pricing up front.",items:[
+    {id:"packages",label:"Coaching Packages",desc:"GRIND, HUSTLE, and EMPIRE monthly programs."},
+    {id:"compare",label:"Compare Packages",desc:"Side-by-side of what each package includes."},
+    {id:"sessions",label:"1-on-1 Sessions",desc:"Online, in-person, or phone check-ins by the session."},
+    {id:"book",label:"Book A Time",desc:"Pick a day and time on Rod's calendar."},
+    {id:"transformations",label:"Transformations",desc:"Real client results and their stories."},
+  ]},
+  {id:"free",label:"Free Tools",icon:"🎁",blurb:"Use these before you spend a dollar.",items:[
+    {id:"mealgen",label:"Free 7-Day Meal Plan",desc:"Built around your goal and diet. Instant."},
+    {id:"meals",label:"Meal Prep Menu",desc:"Rod's prepped meals and ordering."},
+    {id:"train",label:"Workout Builder",desc:"Generate a training split you can start today."},
+    {id:"videos",label:"Video Library",desc:"Form breakdowns and technique work."},
+    {id:"blog",label:"Blog",desc:"Short reads on training, food, and mindset."},
+  ]},
+  {id:"daily",label:"Daily Coaching",icon:"📈",blurb:"The tools that keep clients consistent.",items:[
+    {id:"checkin",label:"Daily Check-In",desc:"Log mood and energy, get a response from Rod."},
+    {id:"habits",label:"Habit Tracker",desc:"Build the streak that drives results."},
+    {id:"goals",label:"Goals",desc:"Set targets and track them week to week."},
+    {id:"progress",label:"Progress",desc:"Weight, measurements, and photos over time."},
+    {id:"messages",label:"Messages",desc:"Direct line to your coach."},
+  ]},
+  {id:"rewards",label:"Rewards & Extras",icon:"🏆",blurb:"Ways to earn back money and stay motivated.",items:[
+    {id:"loyalty",label:"Loyalty Rewards",desc:"Earn up to 20% off the longer you stay."},
+    {id:"referral",label:"Refer & Earn",desc:"Share your link, get paid when friends join."},
+    {id:"leaderboard",label:"Leaderboard",desc:"See where you rank in the community."},
+    {id:"lifewave",label:"LifeWave Patches",desc:"The recovery and energy patch program."},
+  ]},
+  {id:"account",label:"My Account",icon:"👤",blurb:"Your stuff and Rod's back office.",items:[
+    {id:"portal",label:"My Portal",desc:"Your plan, bookings, and history in one place."},
+    {id:"admin",label:"Rod's Admin",desc:"Dashboard for bookings, leads, and delivery status."},
+  ]},
+];
+
 // ─── ROOT ─────────────────────────────────────────────────────────────────────
 export default function App(){
   const [page,setPage]=useState("home");
@@ -635,27 +838,10 @@ export default function App(){
     window.history.replaceState({}, "", window.location.pathname);
   },[]);
 
-  const pages=[
-    ["home","Home"],["script","Lead Script"],["consult","$75 Consult"],["packages","Packages"],["compare","Compare"],
-    ["transformations","Transformations"],["train","Train"],["meals","Meals"],["mealgen","Free Meal Plan"],["sessions","1-on-1 Sessions"],["book","Book"],
-    ["checkin","Daily Check-In"],["habits","Habits"],["goals","Goals"],["messages","Messages"],
-    ["videos","Videos"],["blog","Blog"],
-    ["loyalty","Loyalty"],["leaderboard","Leaderboard"],
-    ["progress","Progress"],["referral","Refer & Earn"],
-    ["lifewave","LifeWave Patches"],
-    ["portal","My Portal"],["admin","Admin"],
-  ];
-
   return(<>
     <style>{CSS}</style>
     {toast&&<div className="toast"><div className="toast-dot"/><div className="toast-msg">{toast}</div></div>}
-    <nav className="nav">
-      <div className="logo" onClick={()=>setPage("home")}>BODIES<em>.</em>BY ROD<span style={{fontFamily:"'Oswald',sans-serif",fontSize:9,letterSpacing:2,color:"var(--mut)",marginLeft:7,fontWeight:300,verticalAlign:"middle"}}>READY ON DEMAND</span></div>
-      <div className="nav-scroll">
-        {pages.map(([id,l])=><button key={id} className={`nb ${page===id?"on":""}`} onClick={()=>setPage(id)}>{l}</button>)}
-      </div>
-      <button className="ncta" onClick={()=>setPage("qualify")}>Get In<span className="nbadge">🔥</span></button>
-    </nav>
+    <SiteNav page={page} setPage={setPage}/>
     <div className="ticker-wrap">
       <div className="ticker-track">
         {[...SOCIAL_TICKS,...SOCIAL_TICKS].map((t,i)=><span key={i} className="tick">✦ <strong>{t.msg}</strong></span>)}
@@ -663,6 +849,7 @@ export default function App(){
     </div>
     <div className="page">
       {page==="home"&&<HomePage setPage={setPage} showToast={showToast}/>}
+      {page==="explore"&&<ExplorePage setPage={setPage}/>}
       {page==="script"&&<LeadScriptPage setPage={setPage} showToast={showToast}/>}
       {page==="consult"&&<ConsultPage setPage={setPage} showToast={showToast}/>}
       {page==="packages"&&<PackagesPage setPage={setPage} showToast={showToast}/>}
@@ -670,7 +857,7 @@ export default function App(){
       {page==="transformations"&&<TransformationsPage setPage={setPage} showToast={showToast}/>}
       {page==="train"&&<TrainPage/>}
       {page==="meals"&&<MealsPage showToast={showToast}/>}
-      {page==="mealgen"&&<MealPlanGeneratorPage showToast={showToast}/>}
+      {page==="mealgen"&&<MealPlanGeneratorPage setPage={setPage} showToast={showToast}/>}
       {page==="sessions"&&<SessionsPage setPage={setPage} showToast={showToast}/>}
       {page==="book"&&<BookPage showToast={showToast}/>}
       {page==="checkin"&&<CheckInPage showToast={showToast}/>}
@@ -690,6 +877,144 @@ export default function App(){
     </div>
     <SiteAIHelper/>
   </>);
+}
+
+// ─── SITE NAV — GROUPED MENU ─────────────────────────────────────────────────
+// Twenty-five links in one scrolling strip meant visitors never found the options.
+// The same pages are now sorted into a handful of labelled menus plus a mobile drawer.
+function SiteNav({page,setPage}){
+  const [openGroup,setOpenGroup]=useState(null);
+  const [drawer,setDrawer]=useState(false);
+
+  useEffect(()=>{
+    const onKey=(e)=>{if(e.key==="Escape"){setOpenGroup(null);setDrawer(false);}};
+    window.addEventListener("keydown",onKey);
+    return()=>window.removeEventListener("keydown",onKey);
+  },[]);
+
+  const go=(id)=>{
+    setPage(id);
+    setOpenGroup(null);
+    setDrawer(false);
+    window.scrollTo({top:0,behavior:"smooth"});
+  };
+
+  const activeGroup=NAV_GROUPS.find(group=>group.items.some(item=>item.id===page));
+  const current=NAV_GROUPS.find(group=>group.id===openGroup);
+
+  return(<>
+    <nav className="nav">
+      <div className="logo" onClick={()=>go("home")}>BODIES<em>.</em>BY ROD<span style={{fontFamily:"'Oswald',sans-serif",fontSize:9,letterSpacing:2,color:"var(--mut)",marginLeft:7,fontWeight:300,verticalAlign:"middle"}}>READY ON DEMAND</span></div>
+
+      <div className="nav-groups">
+        {NAV_GROUPS.map(group=>(
+          <button
+            key={group.id}
+            className={`ngb ${openGroup===group.id?"open":""} ${activeGroup?.id===group.id?"on":""}`}
+            onClick={()=>setOpenGroup(openGroup===group.id?null:group.id)}
+            aria-expanded={openGroup===group.id}
+          >
+            {group.label}<span className="ngb-caret">▾</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="nav-right">
+        <button className="nav-burger" onClick={()=>setDrawer(true)} aria-label="Open menu">☰ <span>Menu</span></button>
+        <button className="ncta" onClick={()=>go("qualify")}>Get In<span className="nbadge">🔥</span></button>
+      </div>
+    </nav>
+
+    {current&&<>
+      <div className="nav-backdrop" onClick={()=>setOpenGroup(null)}/>
+      <div className="nav-drop">
+        <div className="nav-drop-inner">
+          <div className="nav-drop-head">
+            <span className="nav-drop-icon">{current.icon}</span>
+            <div>
+              <div className="nav-drop-title">{current.label}</div>
+              <div className="nav-drop-blurb">{current.blurb}</div>
+            </div>
+          </div>
+          <div className="nav-drop-grid">
+            {current.items.map(item=>(
+              <button key={item.id} className={`nav-drop-item ${page===item.id?"on":""}`} onClick={()=>go(item.id)}>
+                <strong>{item.label}</strong>
+                <span>{item.desc}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </>}
+
+    {drawer&&<div className="nav-drawer">
+      <div className="nav-drawer-head">
+        <span className="nav-drawer-title">Where do you want to go?</span>
+        <button className="nav-drawer-close" onClick={()=>setDrawer(false)} aria-label="Close menu">✕</button>
+      </div>
+      <div className="nav-drawer-body">
+        {NAV_GROUPS.map(group=>(
+          <div key={group.id} className="nav-drawer-group">
+            <div className="nav-drawer-glabel">{group.icon} {group.label}</div>
+            {group.items.map(item=>(
+              <button key={item.id} className={`nav-drawer-item ${page===item.id?"on":""}`} onClick={()=>go(item.id)}>
+                <strong>{item.label}</strong>
+                <span>{item.desc}</span>
+              </button>
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>}
+  </>);
+}
+
+// ─── EXPLORE — EVERY OPTION IN ONE PLACE ─────────────────────────────────────
+function ExplorePage({setPage}){
+  const go=(id)=>{setPage(id);window.scrollTo({top:0,behavior:"smooth"});};
+
+  return(<div className="sec">
+    <div className="stag">Explore</div>
+    <h2 className="sh2">EVERYTHING<br/>IN ONE PLACE.</h2>
+    <p className="sbody">Every program, tool, and price Bodies by Rod offers, grouped by what you are trying to do. Not sure where to start? Take the free meal plan, then book the $75 consult.</p>
+
+    <div className="explore-fast">
+      <button className="explore-fast-btn gold" onClick={()=>go("mealgen")}>
+        <strong>🎁 Free 7-Day Meal Plan</strong>
+        <span>Instant. No card needed.</span>
+      </button>
+      <button className="explore-fast-btn" onClick={()=>go("consult")}>
+        <strong>📞 $75 Strategy Consult</strong>
+        <span>Credited when you join a package.</span>
+      </button>
+      <button className="explore-fast-btn" onClick={()=>go("packages")}>
+        <strong>💳 Coaching Packages</strong>
+        <span>GRIND · HUSTLE · EMPIRE</span>
+      </button>
+    </div>
+
+    {NAV_GROUPS.map(group=>(
+      <div key={group.id} className="explore-group">
+        <div className="explore-group-head">
+          <span className="explore-group-icon">{group.icon}</span>
+          <div>
+            <div className="explore-group-title">{group.label}</div>
+            <div className="explore-group-blurb">{group.blurb}</div>
+          </div>
+        </div>
+        <div className="explore-grid">
+          {group.items.filter(item=>item.id!=="explore").map(item=>(
+            <button key={item.id} className="explore-card" onClick={()=>go(item.id)}>
+              <strong>{item.label}</strong>
+              <span>{item.desc}</span>
+              <em>Open →</em>
+            </button>
+          ))}
+        </div>
+      </div>
+    ))}
+  </div>);
 }
 
 function SiteAIHelper(){
@@ -739,10 +1064,84 @@ function SiteAIHelper(){
   </div>);
 }
 
+// ─── MEAL PLAN RESULT — INSTANT DELIVERY ─────────────────────────────────────
+// Shown the moment a plan is generated. The visitor gets the full plan on screen and
+// can save it, so nothing depends on the email actually arriving.
+function MealPlanResult({name,email,goal,diet,meals,emailSent,setPage,showToast}){
+  const planText=buildPlanText({name,goal,diet,meals});
+  const fileName=`bodies-by-rod-meal-plan-${String(goal||"plan").toLowerCase().replace(/[^a-z0-9]+/g,"-")}.txt`;
+  const copyPlan=async()=>{
+    try{
+      await navigator.clipboard.writeText(planText);
+      showToast&&showToast("Meal plan copied to your clipboard.");
+    }catch{
+      showToast&&showToast("Copy is blocked in this browser. Use Download instead.");
+    }
+  };
+
+  return(<div className="plan-out">
+    <div className={`plan-status ${emailSent?"ok":"warn"}`}>
+      <span className="plan-status-icon">{emailSent?"✓":"⚠"}</span>
+      <div>
+        <div className="plan-status-title">{emailSent?`Emailed to ${email}`:"Your plan is ready right here"}</div>
+        <div className="plan-status-sub">
+          {emailSent
+            ?"If it is not in your inbox within a few minutes, check spam and promotions. You can also save a copy below."
+            :"Email delivery is not switched on for this site yet, so nothing was sent to your inbox. Save your plan below — Rod has your request and will follow up personally."}
+        </div>
+      </div>
+    </div>
+
+    <div className="card" style={{marginBottom:14}}>
+      <div className="card-hdr">
+        <span style={{color:"var(--gold)"}}>🍽️</span>
+        <span className="card-title">{name?`${name}'s Day Plan`:"Your Day Plan"} · {goal} · {diet}</span>
+      </div>
+      <div className="card-body" style={{padding:0}}>
+        <table className="plan-tbl">
+          <tbody>
+            {meals.map((m,i)=>(<tr key={i}>
+              <td className="plan-meal">{m.meal}</td>
+              <td className="plan-food">{m.food}</td>
+              <td className="plan-macros">{m.macros}</td>
+            </tr>))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div className="g2-plan">
+      <div className="card"><div className="card-hdr"><span className="card-title">Shopping List</span></div>
+        <div className="card-body"><ul className="plan-list">{PLAN_SHOPPING_LIST.map((item,i)=><li key={i}>{item}</li>)}</ul></div>
+      </div>
+      <div className="card"><div className="card-hdr"><span className="card-title">Prep Notes</span></div>
+        <div className="card-body"><ul className="plan-list">{PLAN_PREP_NOTES.map((item,i)=><li key={i}>{item}</li>)}</ul></div>
+      </div>
+    </div>
+
+    <div className="plan-actions no-print">
+      <button className="btn btn-gold" onClick={()=>downloadTextFile(fileName,planText)}>⬇ Download Plan</button>
+      <button className="btn btn-ol" onClick={copyPlan}>Copy Text</button>
+      <button className="btn btn-ol" onClick={()=>window.print()}>Print / Save PDF</button>
+    </div>
+
+    {setPage&&<div className="plan-next no-print">
+      <div className="plan-next-title">What's next?</div>
+      <div className="plan-actions">
+        <button className="btn btn-sm" onClick={()=>setPage("explore")}>See All Options</button>
+        <button className="btn btn-sm btn-ol" onClick={()=>setPage("consult")}>Book $75 Consult</button>
+        <button className="btn btn-sm btn-ol" onClick={()=>setPage("packages")}>Compare Packages</button>
+      </div>
+    </div>}
+  </div>);
+}
+
 // ─── HOME ─────────────────────────────────────────────────────────────────────
 function HomePage({setPage,showToast}){
   const [email,setEmail]=useState("");
   const [lmDone,setLmDone]=useState(false);
+  const [lmEmailSent,setLmEmailSent]=useState(false);
+  const planRef=useRef(null);
   const [promo,setPromo]=useState("");
   const [promoMsg,setPromoMsg]=useState("");
   const [quizGoal,setQuizGoal]=useState("coach");
@@ -762,19 +1161,30 @@ function HomePage({setPage,showToast}){
         email: email.trim(),
         source: "Hero Free Meal Plan",
       });
-      const emailResult=await sendMealPlanEmail({
-        email: email.trim(),
-        goal: "Starter Plan",
-        diet: "Regular",
-        meals: STARTER_MEAL_PLAN,
-      });
       captureConversion("free-meal-plan-quick-optin", {
         email: email.trim(),
         source: "Hero Free Meal Plan",
         status: "new-lead",
       }).catch(console.error);
+      // The plan is delivered on the page first; the email is a bonus copy, so a
+      // provider outage never leaves the visitor with nothing.
+      let emailSent=false;
+      try{
+        const emailResult=await sendMealPlanEmail({
+          email: email.trim(),
+          goal: "Starter Plan",
+          diet: "Regular",
+          meals: STARTER_MEAL_PLAN,
+          source: "Hero Free Meal Plan",
+        });
+        emailSent=emailResult.emailSent!==false;
+      }catch(mailError){
+        console.error(mailError);
+      }
       setLmDone(true);
-      showToast(emailResult.emailSent===false?"Meal plan request received. Rod will follow up.":"Free 7-Day Meal Plan sent to "+email+"!");
+      setLmEmailSent(emailSent);
+      showToast(emailSent?"Free 7-Day Meal Plan sent to "+email+"!":"Your plan is ready below — scroll down to save it.");
+      setTimeout(()=>{planRef.current?.scrollIntoView({behavior:"smooth",block:"start"});},150);
     }catch(e){
       console.error(e);
       showToast("Email could not be submitted. Try again.");
@@ -795,6 +1205,7 @@ function HomePage({setPage,showToast}){
         <div className="hbtns">
           <button className="bp" onClick={()=>setPage("script")}>Build My Lead Plan</button>
           <button className="bs" onClick={()=>setPage("consult")}>Book $75 Consult</button>
+          <button className="bs" onClick={()=>setPage("explore")}>See All Options</button>
         </div>
         {!lmDone?(
           <div className="lm">
@@ -806,9 +1217,12 @@ function HomePage({setPage,showToast}){
             <button className="lm-btn" onClick={grabMagnet}>Get It Free</button>
           </div>
         ):(
-          <div style={{background:"rgba(34,197,94,0.07)",border:"1px solid rgba(34,197,94,0.2)",borderRadius:3,padding:"11px 14px",display:"flex",alignItems:"center",gap:9}}>
+          <div style={{background:"rgba(34,197,94,0.07)",border:"1px solid rgba(34,197,94,0.2)",borderRadius:3,padding:"11px 14px",display:"flex",alignItems:"center",gap:9,flexWrap:"wrap"}}>
             <span style={{color:"var(--green)",fontSize:16}}>✓</span>
-            <span style={{fontFamily:"'Oswald',sans-serif",fontSize:11,letterSpacing:1,color:"var(--w)"}}>Meal plan sent to {email}!</span>
+            <span style={{fontFamily:"'Oswald',sans-serif",fontSize:11,letterSpacing:1,color:"var(--w)"}}>
+              {lmEmailSent?`Meal plan sent to ${email} — it is also below.`:"Your meal plan is ready below."}
+            </span>
+            <button className="btn btn-sm btn-gold" onClick={()=>planRef.current?.scrollIntoView({behavior:"smooth",block:"start"})}>View My Plan ↓</button>
           </div>
         )}
       </div>
@@ -819,6 +1233,20 @@ function HomePage({setPage,showToast}){
         ])}
       </div></div>
     </div>
+
+    {lmDone&&<div className="sec" ref={planRef} style={{paddingTop:34,paddingBottom:20}}>
+      <div className="stag">Your Free Plan</div>
+      <h2 className="sh2" style={{fontSize:"clamp(22px,5vw,36px)"}}>HERE IS YOUR<br/>7-DAY STARTER PLAN.</h2>
+      <MealPlanResult
+        email={email}
+        goal="Starter Plan"
+        diet="Regular"
+        meals={STARTER_MEAL_PLAN}
+        emailSent={lmEmailSent}
+        setPage={setPage}
+        showToast={showToast}
+      />
+    </div>}
 
     <div className="stats">
       {[["500+","Transformed"],["R.O.D.","Ready On Demand"],["$75","Consultation"],["20%","Max Discount"]].map(([n,l])=>(
@@ -2466,6 +2894,9 @@ function AdminPage({showToast}){
   const [waitlist,setWaitlist]=useState([]);
   const [reviews,setReviews]=useState([]);
   const [promoCode,setPromoCode]=useState(""); const [promoDesc,setPromoDesc]=useState("");
+  const [mailStatus,setMailStatus]=useState(null);
+  const [adminKey,setAdminKey]=useState("");
+  const [mailLoading,setMailLoading]=useState(false);
 
   useEffect(()=>{if(auth){
     store.get("bbr_bookings",true).then(b=>setBookings(b||{}));
@@ -2473,7 +2904,16 @@ function AdminPage({showToast}){
     store.get("bbr_consults",true).then(c=>setConsults(c||[]));
     store.get("bbr_waitlist",true).then(w=>setWaitlist(w||[]));
     store.get("bbr_reviews",true).then(r=>setReviews(r||[]));
+    requestMealPlanStatus().then(setMailStatus);
   }},[auth]);
+
+  // Delivery records hold lead email addresses, so the API only releases them when the
+  // ADMIN_DASHBOARD_KEY set in Netlify is supplied.
+  const unlockDeliveryLog=async()=>{
+    setMailLoading(true);
+    setMailStatus(await requestMealPlanStatus(adminKey.trim()));
+    setMailLoading(false);
+  };
 
   if(!auth)return(<div className="sec" style={{maxWidth:360,margin:"0 auto"}}>
     <div className="stag">Admin</div><h2 className="sh2">ROD'S DASHBOARD.</h2>
@@ -2503,12 +2943,100 @@ function AdminPage({showToast}){
       {[["dashboard","Overview"],["consults",`Consults${consults.length>0?` (${consults.length})`:""}`],
         ["bookings","Bookings"],["orders","Meal Orders"],
         ["waitlist",`Waitlist${waitlist.length>0?` (${waitlist.length})`:""}`],
-        ["leads","Leads"],["retention","Retention"],["revenue","Revenue"],
+        ["leads","Leads"],["delivery","Email Delivery"],["retention","Retention"],["revenue","Revenue"],
         ["promos","Promo Codes"],["reviews","Reviews"]
       ].map(([id,l])=>(
         <button key={id} className={`tab ${tab===id?"on":""}`} onClick={()=>setTab(id)}>{l}</button>
       ))}
     </div>
+
+    {tab==="delivery"&&(<>
+      <div className="card" style={{marginBottom:14}}>
+        <div className="card-hdr"><span style={{color:"var(--gold)"}}>📬</span><span className="card-title">Meal Plan Email Status</span></div>
+        <div className="card-body">
+          {!mailStatus?(
+            <div style={{fontSize:12,color:"var(--mut)"}}>Checking delivery status…</div>
+          ):mailStatus.unavailable?(
+            <div style={{fontSize:12,color:"var(--mut)"}}>Status endpoint is unreachable. It only runs on the deployed site.</div>
+          ):(<>
+            <div style={{display:"flex",alignItems:"center",gap:9,marginBottom:12}}>
+              <span style={{fontSize:17}}>{mailStatus.emailConfigured?"✅":"⚠️"}</span>
+              <div>
+                <div style={{fontFamily:"'Oswald',sans-serif",fontSize:12,letterSpacing:1.5,color:"var(--w)",textTransform:"uppercase"}}>
+                  {mailStatus.emailConfigured?`Emails are sending via ${mailStatus.provider}`:"Emails are NOT being sent"}
+                </div>
+                <div style={{fontSize:11,color:"var(--mut)",marginTop:3,lineHeight:1.6}}>
+                  {mailStatus.emailConfigured
+                    ?"Every meal plan request is emailed and logged below."
+                    :"Leads still get their plan on screen and are captured in Netlify Forms, but no email leaves the site until the settings below are added."}
+                </div>
+              </div>
+            </div>
+
+            {!mailStatus.emailConfigured&&(
+              <div style={{background:"var(--g2)",borderRadius:3,padding:13,fontSize:11.5,color:"var(--mut)",lineHeight:1.85}}>
+                <strong style={{color:"var(--w)",display:"block",marginBottom:6,fontFamily:"'Oswald',sans-serif",letterSpacing:1.5,textTransform:"uppercase",fontSize:10}}>How to switch emails on</strong>
+                1. Create a free account at resend.com (or SendGrid) and verify the sending domain.<br/>
+                2. In Netlify → Site configuration → Environment variables, add <strong style={{color:"var(--gold)"}}>RESEND_API_KEY</strong> with the key from that account.<br/>
+                3. Add <strong style={{color:"var(--gold)"}}>MEAL_PLAN_FROM_EMAIL</strong> set to the verified address emails should come from, e.g. rod@yourdomain.com.<br/>
+                4. Optional: add <strong style={{color:"var(--gold)"}}>ADMIN_DASHBOARD_KEY</strong> to unlock the delivery history on this page.<br/>
+                5. Redeploy the site. This panel flips to green once it is live.
+              </div>
+            )}
+
+            {mailStatus.adminUnlocked&&(
+              <div style={{marginTop:12,paddingTop:12,borderTop:"1px solid var(--bdr)",fontSize:11.5,color:"var(--mut)",lineHeight:1.8}}>
+                <strong style={{color:"var(--w)",display:"block",marginBottom:5,fontFamily:"'Oswald',sans-serif",letterSpacing:1.5,textTransform:"uppercase",fontSize:10}}>Checkout & trial emails</strong>
+                Receipts, subscription notices, and any free-trial confirmation are sent by Stripe, not by this site.
+                Stripe is currently <strong style={{color:mailStatus.stripeConfigured?"var(--green)":"var(--gold)"}}>{mailStatus.stripeConfigured?"connected":"not connected"}</strong>
+                {" "}with <strong style={{color:"var(--w)"}}>{mailStatus.stripePriceCount||0}</strong> price IDs set.
+                {!mailStatus.stripeConfigured&&" Until STRIPE_SECRET_KEY and the STRIPE_PRICE_* variables are added in Netlify, checkout cannot run and Stripe sends nothing."}
+              </div>
+            )}
+          </>)}
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-hdr"><span className="card-title">Recent Meal Plan Requests</span></div>
+        <div className="card-body">
+          {mailStatus&&mailStatus.adminUnlocked?(<>
+            <div className="g3" style={{marginBottom:14,gridTemplateColumns:"repeat(auto-fill,minmax(120px,1fr))"}}>
+              <div className="metric"><div className="metric-val">{mailStatus.recentCount||0}</div><div className="metric-lbl">Requests</div></div>
+              <div className="metric"><div className="metric-val">{mailStatus.sentCount||0}</div><div className="metric-lbl">Emailed</div></div>
+              <div className="metric"><div className="metric-val">{mailStatus.notSentCount||0}</div><div className="metric-lbl">Not Emailed</div></div>
+            </div>
+            {mailStatus.logError&&<div style={{fontSize:11,color:"var(--gold)",marginBottom:10}}>{mailStatus.logError}</div>}
+            {(mailStatus.recent||[]).length===0?(
+              <div style={{fontSize:12,color:"var(--mut)"}}>No meal plan requests recorded yet.</div>
+            ):(mailStatus.recent||[]).map((entry,i)=>(
+              <div key={i} style={{borderBottom:"1px solid var(--bdr)",padding:"9px 0",display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap"}}>
+                <div>
+                  <div style={{fontSize:12,color:"var(--w)"}}>{entry.name||"—"} · {entry.email}</div>
+                  <div style={{fontSize:10.5,color:"var(--mut)",marginTop:2}}>
+                    {entry.goal} · {entry.diet} · {entry.source} · {entry.timestamp?new Date(entry.timestamp).toLocaleString():"—"}
+                  </div>
+                </div>
+                <div style={{fontFamily:"'Oswald',sans-serif",fontSize:10,letterSpacing:1.5,textTransform:"uppercase",color:entry.emailSent?"var(--green)":"var(--gold)",whiteSpace:"nowrap"}}>
+                  {entry.emailSent?"Emailed":(entry.reason||"not sent").replace(/_/g," ")}
+                </div>
+              </div>
+            ))}
+          </>):(<>
+            <div style={{fontSize:11.5,color:"var(--mut)",lineHeight:1.75,marginBottom:11}}>
+              Lead email addresses stay locked. Add <strong style={{color:"var(--gold)"}}>ADMIN_DASHBOARD_KEY</strong> in the Netlify environment variables, then enter that same value here to see who requested a plan and whether it was delivered.
+            </div>
+            <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+              <input className="inp" style={{flex:1,minWidth:180}} type="password" value={adminKey} onChange={e=>setAdminKey(e.target.value)} placeholder="Admin dashboard key" onKeyDown={e=>e.key==="Enter"&&unlockDeliveryLog()}/>
+              <button className="btn btn-sm" onClick={unlockDeliveryLog} disabled={mailLoading||!adminKey.trim()}>{mailLoading?"Checking…":"Unlock Log"}</button>
+            </div>
+            {mailStatus&&mailStatus.adminKeyConfigured===false&&(
+              <div style={{fontSize:10.5,color:"var(--gold)",marginTop:9}}>ADMIN_DASHBOARD_KEY is not set in Netlify yet, so no key will work until it is added.</div>
+            )}
+          </>)}
+        </div>
+      </div>
+    </>)}
 
     {tab==="dashboard"&&(<>
       <div className="g3" style={{marginBottom:18,gridTemplateColumns:"repeat(auto-fill,minmax(140px,1fr))"}}>
@@ -3545,13 +4073,16 @@ function SessionsPage({setPage,showToast}){
 
 
 // ─── MEAL PLAN GENERATOR — LEAD MAGNET + AUTO SEGMENTATION ──────────────────
-function MealPlanGeneratorPage({showToast}){
+function MealPlanGeneratorPage({setPage,showToast}){
   const [step,setStep]=useState(1);
   const [email,setEmail]=useState("");
   const [name,setName]=useState("");
   const [goal,setGoal]=useState("muscle");
   const [diet,setDiet]=useState("regular");
-  const [generated,setGenerated]=useState(false);
+  const [plan,setPlan]=useState(null);
+  const [emailReady,setEmailReady]=useState(null);
+
+  useEffect(()=>{fetchMealPlanStatus().then(s=>setEmailReady(Boolean(s.emailConfigured)));},[]);
 
   const goals={
     muscle:{label:"Build Muscle",icon:"💪",color:"var(--red)",desc:"High protein, calorie surplus, strength training focus"},
@@ -3609,6 +4140,9 @@ function MealPlanGeneratorPage({showToast}){
     }
 
     const meals=generatePlanHTML(goal,diet,name);
+    // Show the plan no matter what the email provider does — the visitor asked for a
+    // plan, not for a promise that one is on its way.
+    let emailSent=false;
     try{
       const emailResult=await sendMealPlanEmail({
         name: name.trim(),
@@ -3616,14 +4150,14 @@ function MealPlanGeneratorPage({showToast}){
         goal: goals[goal].label,
         diet: diets[diet].label,
         meals,
+        source: "Free Meal Plan Generator",
       });
-      setGenerated(true);
-      showToast(emailResult.emailSent===false?"Meal plan generated. Rod will follow up with your copy.":"Meal plan generated! Check your email.");
+      emailSent=emailResult.emailSent!==false;
     }catch(e){
       console.error(e);
-      showToast(e.message||"Meal plan email could not be sent. Try again.");
-      return;
     }
+    setPlan({meals,emailSent});
+    showToast(emailSent?"Meal plan generated and emailed to you!":"Meal plan generated — save your copy below.");
   };
 
   const generatePlanHTML=(g,d,clientName)=>{
@@ -3711,20 +4245,22 @@ function MealPlanGeneratorPage({showToast}){
     return plans[g]?.[d] || plans[g].regular;
   };
 
-  if(generated)return(<div className="sec" style={{maxWidth:600,margin:"0 auto"}}>
-    <div className="card"><div className="card-body" style={{textAlign:"center",padding:"32px 20px"}}>
-      <div style={{fontSize:48,marginBottom:10}}>🎉</div>
-      <div style={{fontFamily:"'Black Han Sans',sans-serif",fontSize:24,color:"var(--gold)",marginBottom:8}}>MEAL PLAN GENERATED!</div>
-      <div style={{fontSize:13,color:"var(--mut)",lineHeight:1.85,marginBottom:18}}>
-        Your custom {goals[goal].label} meal plan ({diets[diet].label}) is being sent to <strong style={{color:"var(--w)"}}>{email}</strong><br/>
-        <span style={{fontSize:11,marginTop:8,display:"block",fontStyle:"italic"}}>Check your inbox in 2 minutes. Rod will follow up with the next steps.</span>
-      </div>
-      <div style={{background:"var(--g2)",borderRadius:3,padding:12,marginBottom:14,fontSize:11,color:"var(--mut)",lineHeight:1.7}}>
-        📧 You'll receive: 7-day meal plan + shopping list + macro tracking guide<br/>
-        💪 Next: Rod will recommend the perfect package for your {goals[goal].label} goal
-      </div>
-      <button className="btn" onClick={()=>{window.location.href="/";showToast("Explore more programs");}}>Explore More Programs</button>
-    </div></div>
+  if(plan)return(<div className="sec">
+    <div className="stag">Your Free Plan</div>
+    <h2 className="sh2" style={{fontSize:"clamp(22px,5vw,38px)"}}>YOUR {goals[goal].label.toUpperCase()}<br/>MEAL PLAN IS READY.</h2>
+    <MealPlanResult
+      name={name.trim()}
+      email={email.trim()}
+      goal={goals[goal].label}
+      diet={diets[diet].label}
+      meals={plan.meals}
+      emailSent={plan.emailSent}
+      setPage={setPage}
+      showToast={showToast}
+    />
+    <div className="plan-actions no-print" style={{marginTop:14}}>
+      <button className="btn btn-ol btn-sm" onClick={()=>{setPlan(null);setStep(1);}}>Build Another Plan</button>
+    </div>
   </div>);
 
   return(<div className="sec">
@@ -3785,6 +4321,12 @@ function MealPlanGeneratorPage({showToast}){
             ✓ Shopping list organized by aisle<br/>
             ✓ Meal prep instructions<br/>
             ✓ Rod's follow-up (within 24 hours)
+          </div>
+
+          <div style={{background:"var(--g2)",borderRadius:3,padding:10,marginBottom:14,fontSize:10,color:"var(--mut)",lineHeight:1.65}}>
+            {emailReady===false
+              ?"⚡ Your plan opens on this page straight away so you can download or print it. Email copies are switched off right now, so save it before you leave."
+              :"⚡ Your plan opens on this page straight away — and a copy is emailed to you as backup."}
           </div>
 
           <button className="btn btn-full btn-gold" onClick={generateMealPlan} disabled={!email.trim()||!name.trim()}>

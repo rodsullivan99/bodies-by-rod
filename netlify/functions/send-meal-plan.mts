@@ -1,4 +1,6 @@
+import { getStore } from "@netlify/blobs";
 import type { Config } from "@netlify/functions";
+import { DELIVERY_STORE, getProviderStatus } from "../shared/meal-plan-config.mjs";
 
 type Meal = {
   meal: string;
@@ -18,19 +20,6 @@ const escapeHtml = (value: unknown) =>
     .replaceAll("'", "&#039;");
 
 const isValidEmail = (email: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-
-const getFromEmail = () => {
-  const fromEmail =
-    process.env.MEAL_PLAN_FROM_EMAIL ||
-    process.env.RESEND_FROM_EMAIL ||
-    process.env.SENDGRID_FROM_EMAIL;
-
-  if (!fromEmail) {
-    throw new Error("Meal plan sender email is not configured");
-  }
-
-  return fromEmail;
-};
 
 const buildText = (name: string, goal: string, diet: string, meals: Meal[]) => {
   const greeting = name ? `What's up ${name},` : "What's up,";
@@ -91,27 +80,25 @@ const buildHtml = (name: string, goal: string, diet: string, meals: Meal[]) => {
 </html>`;
 };
 
-const sendWithResend = async (to: string, subject: string, html: string, text: string) => {
+const readProviderError = async (response: Response) => {
+  const raw = await response.text().catch(() => "");
+  return `${response.status} ${raw}`.trim().slice(0, 400);
+};
+
+const sendWithResend = async (from: string, to: string, subject: string, html: string, text: string) => {
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      from: getFromEmail(),
-      to,
-      subject,
-      html,
-      text,
-    }),
+    body: JSON.stringify({ from, to, subject, html, text }),
   });
 
-  if (!response.ok) throw new Error("Resend rejected the email request");
+  if (!response.ok) throw new Error(`Resend rejected the email: ${await readProviderError(response)}`);
 };
 
-const sendWithSendGrid = async (to: string, subject: string, html: string, text: string) => {
-  const from = getFromEmail();
+const sendWithSendGrid = async (from: string, to: string, subject: string, html: string, text: string) => {
   const response = await fetch("https://api.sendgrid.com/v3/mail/send", {
     method: "POST",
     headers: {
@@ -129,7 +116,19 @@ const sendWithSendGrid = async (to: string, subject: string, html: string, text:
     }),
   });
 
-  if (!response.ok) throw new Error("SendGrid rejected the email request");
+  if (!response.ok) throw new Error(`SendGrid rejected the email: ${await readProviderError(response)}`);
+};
+
+// Every request is logged so Rod can see exactly who asked for a plan and whether
+// the email actually left the building, instead of guessing.
+const recordDelivery = async (record: Record<string, unknown>) => {
+  try {
+    const store = getStore(DELIVERY_STORE);
+    const timestamp = new Date().toISOString();
+    await store.setJSON(`${timestamp}-${crypto.randomUUID()}`, { timestamp, ...record });
+  } catch (error) {
+    console.error("Could not record meal plan delivery", error);
+  }
 };
 
 export default async (req: Request) => {
@@ -143,6 +142,7 @@ export default async (req: Request) => {
     const name = typeof body.name === "string" ? body.name.trim().slice(0, 80) : "";
     const goal = typeof body.goal === "string" ? body.goal.trim().slice(0, 80) : "Starter Plan";
     const diet = typeof body.diet === "string" ? body.diet.trim().slice(0, 80) : "Regular";
+    const source = typeof body.source === "string" ? body.source.trim().slice(0, 80) : "Website";
     const meals = Array.isArray(body.meals)
       ? body.meals
           .slice(0, 10)
@@ -165,24 +165,46 @@ export default async (req: Request) => {
       return json({ error: "Meal plan content is required." }, 400);
     }
 
-    if (!process.env.RESEND_API_KEY && !process.env.SENDGRID_API_KEY) {
-      console.warn("Meal plan email provider is not configured; lead was captured by Netlify Forms.");
-      return json({ ok: true, emailSent: false, reason: "email_provider_not_configured" });
+    const status = getProviderStatus();
+
+    if (!status.ready) {
+      console.warn(`Meal plan email skipped: ${status.reason}. Missing: ${status.missing.join(", ")}`);
+      await recordDelivery({ email, name, goal, diet, source, emailSent: false, reason: status.reason, provider: status.provider });
+      return json({ ok: true, emailSent: false, reason: status.reason });
     }
 
     const subject = "Your Free 7-Day Bodies by Rod Meal Plan";
     const text = buildText(name, goal, diet, meals);
     const html = buildHtml(name, goal, diet, meals);
 
-    if (process.env.RESEND_API_KEY) {
-      await sendWithResend(email, subject, html, text);
-    } else {
-      await sendWithSendGrid(email, subject, html, text);
+    try {
+      if (status.provider === "resend") {
+        await sendWithResend(status.fromEmail as string, email, subject, html, text);
+      } else {
+        await sendWithSendGrid(status.fromEmail as string, email, subject, html, text);
+      }
+    } catch (sendError) {
+      // The visitor already has their plan on screen, so a provider outage should not
+      // read as a total failure — it is logged for Rod and reported honestly instead.
+      console.error("Meal plan email provider failed", sendError);
+      await recordDelivery({
+        email,
+        name,
+        goal,
+        diet,
+        source,
+        emailSent: false,
+        reason: "provider_rejected",
+        provider: status.provider,
+        detail: sendError instanceof Error ? sendError.message.slice(0, 400) : "unknown error",
+      });
+      return json({ ok: true, emailSent: false, reason: "provider_rejected" });
     }
 
+    await recordDelivery({ email, name, goal, diet, source, emailSent: true, reason: null, provider: status.provider });
     return json({ ok: true, emailSent: true });
   } catch (error) {
-    console.error("Meal plan email failed", error);
+    console.error("Meal plan request failed", error);
     return json({ error: "Meal plan email could not be sent right now." }, 500);
   }
 };
