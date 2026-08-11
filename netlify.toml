@@ -1,6 +1,24 @@
 [build]
   command = "npm ci && npm run build"
   publish = "build"
+  functions = "netlify/functions"
+
+[build.environment]
+  # Secrets scanning failed the build on values that are not secrets.
+  #
+  # Stripe Price IDs (price_...) are public product identifiers — they are safe in a
+  # browser and are only ever read server-side in netlify/functions anyway. The
+  # meal-plan sender addresses are ordinary "from" addresses, not credentials.
+  #
+  # Genuine credentials are deliberately NOT listed here so the scanner keeps
+  # guarding them: STRIPE_SECRET_KEY, ANTHROPIC_API_KEY, RESEND_API_KEY,
+  # SENDGRID_API_KEY and ADMIN_DASHBOARD_KEY are read only inside Netlify Functions
+  # and must never reach the published bundle.
+  SECRETS_SCAN_OMIT_KEYS = "MEAL_PLAN_FROM_EMAIL,RESEND_FROM_EMAIL,SENDGRID_FROM_EMAIL,STRIPE_PRICE_GRIND,STRIPE_PRICE_GRIND_WEEKLY,STRIPE_PRICE_GRIND_SPLIT,STRIPE_PRICE_HUSTLE,STRIPE_PRICE_HUSTLE_WEEKLY,STRIPE_PRICE_HUSTLE_SPLIT,STRIPE_PRICE_EMPIRE,STRIPE_PRICE_EMPIRE_WEEKLY,STRIPE_PRICE_EMPIRE_SPLIT,STRIPE_PRICE_SESSION_ONLINE_SINGLE,STRIPE_PRICE_SESSION_ONLINE_1X,STRIPE_PRICE_SESSION_ONLINE_2X,STRIPE_PRICE_SESSION_ONLINE_3X,STRIPE_PRICE_SESSION_ONLINE_4X,STRIPE_PRICE_SESSION_INPERSON_SINGLE,STRIPE_PRICE_SESSION_INPERSON_1X,STRIPE_PRICE_SESSION_INPERSON_2X,STRIPE_PRICE_SESSION_INPERSON_3X,STRIPE_PRICE_SESSION_INPERSON_4X,STRIPE_PRICE_SESSION_CHECKIN_SINGLE,STRIPE_PRICE_SESSION_CHECKIN_1X,STRIPE_PRICE_SESSION_CHECKIN_2X,STRIPE_PRICE_SESSION_CHECKIN_3X,STRIPE_PRICE_SESSION_CHECKIN_4X"
+
+  # Source maps publish the full application source to the browser and are the most
+  # common false-positive surface for the scanner. The site does not need them.
+  GENERATE_SOURCEMAP = "false"
 
 [[redirects]]
   from = "/*"
