@@ -2,6 +2,19 @@
   command = "npm ci && npm run build"
   publish = "build"
 
+[build.environment]
+  # Source maps ship the entire app source into the published output and are only
+  # useful locally, so they are left out of the production build.
+  GENERATE_SOURCEMAP = "false"
+
+  # Secrets scanning compares every environment variable value against the build
+  # output and the repo files. The variables below are not secrets: Stripe Price
+  # IDs are public identifiers that Stripe expects to be shared, and the sender
+  # addresses are the public "from" line on outgoing email. Scanning stays on for
+  # everything else, so a real credential (STRIPE_SECRET_KEY, RESEND_API_KEY,
+  # SENDGRID_API_KEY, ADMIN_DASHBOARD_KEY) still fails the build if it ever leaks.
+  SECRETS_SCAN_OMIT_KEYS = "MEAL_PLAN_FROM_EMAIL,RESEND_FROM_EMAIL,SENDGRID_FROM_EMAIL,STRIPE_PRICE_GRIND,STRIPE_PRICE_GRIND_WEEKLY,STRIPE_PRICE_GRIND_SPLIT,STRIPE_PRICE_HUSTLE,STRIPE_PRICE_HUSTLE_WEEKLY,STRIPE_PRICE_HUSTLE_SPLIT,STRIPE_PRICE_EMPIRE,STRIPE_PRICE_EMPIRE_WEEKLY,STRIPE_PRICE_EMPIRE_SPLIT,STRIPE_PRICE_SESSION_ONLINE_SINGLE,STRIPE_PRICE_SESSION_INPERSON_SINGLE,STRIPE_PRICE_SESSION_CHECKIN_SINGLE,STRIPE_PRICE_SESSION_ONLINE_1X,STRIPE_PRICE_SESSION_ONLINE_2X,STRIPE_PRICE_SESSION_ONLINE_3X,STRIPE_PRICE_SESSION_ONLINE_4X,STRIPE_PRICE_SESSION_INPERSON_1X,STRIPE_PRICE_SESSION_INPERSON_2X,STRIPE_PRICE_SESSION_INPERSON_3X,STRIPE_PRICE_SESSION_INPERSON_4X,STRIPE_PRICE_SESSION_CHECKIN_1X,STRIPE_PRICE_SESSION_CHECKIN_2X,STRIPE_PRICE_SESSION_CHECKIN_3X,STRIPE_PRICE_SESSION_CHECKIN_4X"
+
 [[redirects]]
   from = "/*"
   to = "/index.html"
